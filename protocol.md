@@ -204,13 +204,14 @@ the integration's own labels; the display texts were read off the machine on
 | 0 / 3 | `starting` | not read | about 2.5 s at power-on (`061026-1`); 1 s between standby and the menu (`160626-2`) |
 | 1 / 2 | `standby` | | |
 | 2 / 4, 2 / 10 | `function_menu` | the menu | both sub-codes after brews; what tells them apart is unknown |
-| 5 / sub-code of the previous status | `brewing` | | first frame after a start: `5/2` from standby, `5/4` and `5/10` from the menu |
+| 5 / sub-code of the previous status | `brewing` | | first frame after a start: `5/2` from standby, `5/4` and `5/10` from the menu, `5/15` from a scheduled brew's timer for 2 s (`251126-1`) |
 | 5 / 227 | `brewing` | | 1 to 2 s before filling, `160626-2` only |
 | 5 / 25 | `filling` | Filling Up | |
 | 5 / 26 | `steeping` | Steeping | |
 | 5 / 28 | `serving` | Serving | |
 | 5 / 29 | `rinsing` | Rinse to cup | with the machine's rinse setting at "cup" |
 | 5 / 30 | `enjoy` | Enjoy bru | |
+| 7 / 15 | `alarm_timer` | not read | while a brew scheduled in the app waits, unchanged until it starts (`251126-1`) |
 | 12 / 120 | `warning_message`, `place_cup` | Place cup | after a start without a cup |
 | 12 / 122 | `warning_message`, `close_lid` | Close lid | after a start with the lid open |
 | 12 / 123 | `warning_message`, `open_lid` | Open Lid | after a brew, from the machine's lid reminder setting, which also sets the delay (1 s here); shown until the lid is opened |
@@ -267,5 +268,8 @@ brew works without them. (Verified.)
 - **Concurrent connections.** Whether BRU accepts a second central while Home
   Assistant is connected was not tested.
 - **Status sub-codes.** What `5/227` and the menu's `2/4` versus `2/10` mean.
+- **Scheduled brews.** What a start command does while a brew is scheduled
+  (`7/15`): whether BRU refuses it, cancels the schedule or brews twice.
 - **Other values.** The meaning of reply payloads other than `00` and `01`, of
   the constant bytes noted above, and of the other bytes in the setup reply.
+  On `251126-1` scheduling a brew in the app left the setup reply unchanged.
