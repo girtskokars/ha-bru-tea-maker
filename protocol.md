@@ -17,7 +17,8 @@ it is supported:
   `061026-1`, connected through an ESPHome Bluetooth proxy (October 2026).
 - Integration debug logs from a second unit (`BRU.M2-1422E73F`) on a local USB
   adapter: on firmware `160626-2` (6 November 2026), then on `061026-1` after a
-  firmware update (7 November 2026).
+  firmware update (7 November 2026), then on `251126-1` after another
+  (18 December 2026).
 - The integration's original code, written against firmware `160626-2` or
   similar (see [Firmware differences](#firmware-differences)).
 
@@ -83,7 +84,7 @@ rejects any notification that does not.
 | Opcode | Meaning | Command payload | Reply | Seen in captures | Used by integration |
 |---|---|---|---|---|---|
 | `0x08` | Set clock | 4 bytes, little-endian seconds | none seen | every connection | no |
-| `0x2A` | Read setup | none | `0x2B`, 8-byte frame, payload byte 3 is the preset count | no | yes |
+| `0x2A` | Read setup | none | `0x2B`, 8-byte frame or longer, payload byte 3 is the preset count | no | yes |
 | `0x50` | Read preset | 1 byte, slot from 1 | `0x51`, see [Presets](#presets) | no | yes |
 | `0x44` | Read status | none | `0x45`, 10-byte frame, see [Status](#status) | polled every 0.6 to 0.7 s | yes |
 | `0x40` | Start brew | see [Start brew](#start-brew-0x40) | `0x41`, 5-byte frame, payload `00` accepted or `01` refused | yes | yes |
@@ -93,7 +94,9 @@ rejects any notification that does not.
 `0x2A` and `0x50` replies were not in the captured windows; their layout comes
 from the integration's original code, and both preset reply lengths were seen
 in integration logs. The setup reply was `ff082b00010003f0` (three presets) on
-both firmware versions.
+`160626-2` and `061026-1`. On `251126-1` it is 15 bytes,
+`ff0f2b000100030101010101010087`: the same four payload bytes, then seven more
+whose meaning is unknown (verified).
 
 The clock payload is the phone's local wall-clock time encoded as if it were UTC.
 In capture 1 it equals the capture's own timestamp (which is also the phone's
@@ -168,19 +171,22 @@ unknown. Which layout BRU accepts depends on the firmware (see
 
 ## Firmware differences
 
-| | `160626-2` | `061026-1` |
-|---|---|---|
-| Preset reply | 56-byte frame | 60-byte frame: the 48-byte name field is followed by `ff ff ff ff` |
-| Short start frame | accepted (`00`) | refused (`01`, three of three attempts) |
-| Extended start frame | refused (`01`, within 14 ms) | accepted (`00`) |
-| Between the first brewing frame and filling | `5/227` | nothing |
+| | `160626-2` | `061026-1` | `251126-1` |
+|---|---|---|---|
+| Setup reply | 8-byte frame | 8-byte frame | 15-byte frame |
+| Preset reply | 56-byte frame | 60-byte frame: the 48-byte name field is followed by `ff ff ff ff` | 60-byte frame |
+| Short start frame | accepted (`00`) | refused (`01`, three of three attempts) | not tried |
+| Extended start frame | refused (`01`, within 14 ms) | accepted (`00`) | accepted (`00`) |
+| Between the first brewing frame and filling | `5/227` | nothing | nothing |
 
-All verified, the last row from three brews on `160626-2` and two on
-`061026-1`. The `160626-2` column is from the second unit before its update; the
-same unit on `061026-1` behaved like the first unit, with 60-byte presets and
-the extended frame accepted on the first try. Taking the version strings as
-dates (`160626` as 16 June 2026, `061026` as 6 October 2026), `160626-2` is the
-older firmware (inferred).
+All verified, the last row from three brews on `160626-2`, two on `061026-1`
+and one on `251126-1`. The `160626-2` column is from the second unit before its
+update; the same unit on `061026-1` behaved like the first unit, with 60-byte
+presets and the extended frame accepted on the first try. Its bond survived
+both updates. Taking the version strings as
+dates (`160626` as 16 June 2026, `061026` as 6 October 2026, `251126` as
+25 November 2026), `160626-2` is the oldest and `251126-1` the newest firmware
+(inferred).
 
 The integration accepts both preset lengths and tries the extended start frame
 first, then the short one if BRU refuses it or does not answer. On `160626-2`
@@ -224,6 +230,7 @@ Status changes during brews started from Home Assistant or on the machine
 | `160626-2` | 250 ml | 300 s | 41 s | 292 s | 18 s | 6 s | 3 s |
 | `061026-1` | 100 ml | 250 s | 17 s | 243 s | 9 s | 6 s | 3 s |
 | `061026-1` | 100 ml | 250 s | 17 s | 244 s | 8 s | 6 s | 3 s |
+| `251126-1` | 250 ml | 300 s | 43 s | 291 s | 18 s | 6 s | 3 s |
 
 Filling and serving scale with the water amount. Steeping was 6 to 9 s shorter
 than the brew time in these brews, and 1 s shorter for the 30 s app brew. In

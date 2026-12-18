@@ -10,6 +10,7 @@ from custom_components.bru_tea_maker.const import (
 )
 from custom_components.bru_tea_maker.protocol import (
     OP_PRESET,
+    OP_SETUP,
     OP_START_BREW,
     OP_STATUS,
     BruPreset,
@@ -119,6 +120,26 @@ def test_parse_status_wrong_length() -> None:
 def test_parse_preset_count() -> None:
     """The setup reply holds the number of presets."""
     assert parse_preset_count(SETUP_REPLY) == 3
+
+
+@pytest.mark.parametrize(
+    ("frame", "count"),
+    [
+        (bytes.fromhex("ff0f2b000100030101010101010087"), 3),
+        (bytes.fromhex("ff0f2b01010004010103010201018d"), 4),
+    ],
+    ids=["three-presets", "four-presets"],
+)
+def test_parse_longer_setup_reply(frame: bytes, count: int) -> None:
+    """Firmware 251126-1 sends a 15-byte setup reply; the count is still byte 3."""
+    assert is_valid_frame(frame)
+    assert parse_preset_count(frame) == count
+
+
+def test_parse_short_setup_reply() -> None:
+    """A setup reply too short to hold the count is rejected."""
+    with pytest.raises(ValueError):
+        parse_preset_count(build_frame(OP_SETUP + 1, b"\x00\x01"))
 
 
 def test_parse_presets() -> None:

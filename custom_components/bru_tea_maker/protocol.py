@@ -148,8 +148,12 @@ def parse_status(frame: bytes) -> BruStatus:
 
 
 def parse_preset_count(frame: bytes) -> int:
-    """Decode how many presets the tea maker shows from the reply to OP_SETUP."""
-    count = _payload(frame, _SETUP_FRAME_LENGTH)[3]
+    """Decode how many presets the tea maker shows from the reply to OP_SETUP.
+
+    Firmware 251126-1 sends seven more bytes after the count, so a longer
+    frame is accepted and only the count is read.
+    """
+    count = _payload(frame, _SETUP_FRAME_LENGTH, exact=False)[3]
     if not 1 <= count <= _PRESET_SLOTS:
         raise ValueError(f"Unexpected reply: {frame.hex()}")
     return count

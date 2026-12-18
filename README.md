@@ -20,7 +20,7 @@ Tested with:
 | --- | --- |
 | Model | BRU Maker One (BRU 100) |
 | Hardware | V1.0.1 |
-| Firmware | 160626-2, 061026-1 |
+| Firmware | 160626-2, 061026-1, 251126-1 |
 
 ## Installation
 
