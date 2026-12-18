@@ -269,7 +269,11 @@ class BruCoordinator(DataUpdateCoordinator[BruStatus]):
             async with asyncio.timeout(_ENCRYPT_TIMEOUT):
                 await client.pair()
         except (BleakError, TimeoutError) as err:
-            if isinstance(err, BleakError) and not client.is_connected:
+            # A link that drops during the attempt says nothing about the
+            # bond: retry as after any lost connection. Through a proxy,
+            # is_connected can lag behind the disconnect callback.
+            if self._client is not client or not client.is_connected:
+                LOGGER.debug("The link dropped while pairing: %r", err)
                 raise
             await self._disconnect()
             # Each failed attempt makes the tea maker refuse new ones for a

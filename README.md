@@ -217,7 +217,8 @@ Assistant.
   proxy.
 - **Home Assistant asks you to pair again.** The pairing was lost. Follow the
   prompt and pair as you did during setup. Home Assistant asks only after
-  three failed reconnects in a row, so a single slow reconnect does not.
+  three failed pairing attempts in a row; one cut short by a dropped
+  connection does not count.
 - **Pairing from scratch.** Remove the integration entry. On a local
   adapter, also remove the old pairing from the Home Assistant machine with
   `bluetoothctl remove AA:BB:CC:DD:EE:FF`. Then set it up again.

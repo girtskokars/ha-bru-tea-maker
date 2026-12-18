@@ -91,6 +91,41 @@ async def test_reauth_after_three_failed_pairings(
     assert len(_reauth_flows(hass)) == 1
 
 
+@pytest.mark.parametrize(
+    ("flag", "callback"),
+    [(False, True), (True, False)],
+    ids=["callback-only", "flag-only"],
+)
+@pytest.mark.usefixtures("enable_bluetooth")
+async def test_dropped_link_is_not_a_failed_pairing(
+    hass: HomeAssistant,
+    fake_bru: FakeBru,
+    config_entry: MockConfigEntry,
+    flag: bool,
+    callback: bool,
+) -> None:
+    """A pairing cut short by a lost link never asks to pair again."""
+    pairing._failures.clear()
+
+    async def pair() -> None:
+        if flag:
+            fake_bru.connected = False
+        if callback and fake_bru.disconnected_callback is not None:
+            fake_bru.disconnected_callback(fake_bru)
+        raise TimeoutError
+
+    fake_bru.pair = pair  # type: ignore[method-assign]
+    await _setup(hass, config_entry)
+    for _ in range(3):
+        assert config_entry.state is ConfigEntryState.SETUP_RETRY
+        fake_bru.connected = True
+        await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert not _reauth_flows(hass)
+    assert pairing.lockout_remaining(config_entry.data["address"]) == 0
+
+
 async def test_successful_pairing_resets_the_count(
     hass: HomeAssistant,
     enable_bluetooth: None,
