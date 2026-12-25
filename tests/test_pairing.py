@@ -320,6 +320,43 @@ async def test_old_bond_forgotten_before_pairing() -> None:
     assert connect.await_count == 3
 
 
+async def test_bluez_assertion_after_forgetting() -> None:
+    """bleak's disconnect fails an assertion after unpair on BlueZ."""
+    client = FakeClient()
+    client.disconnect = AsyncMock(side_effect=AssertionError)
+    with _no_bluez(), _connect(client):
+        await BruPairing(ble_device()).async_run()
+    assert client.pair.await_count == 2
+
+
+async def test_reconnect_waits_for_the_tea_maker() -> None:
+    """Until BRU advertises again after BlueZ forgot it, connecting fails."""
+    client = FakeClient()
+    gone = BleakOutOfConnectionSlotsError("no backend")
+    with (
+        _no_bluez(),
+        _connect(client, gone, gone, client) as connect,
+        patch.object(pairing, "_REAPPEAR_DELAY", 0),
+    ):
+        await BruPairing(ble_device()).async_run()
+    assert connect.await_count == 5
+    assert client.pair.await_count == 2
+
+
+async def test_reconnect_gives_up() -> None:
+    """A tea maker that does not come back fails the pairing."""
+    gone = BleakOutOfConnectionSlotsError("no backend")
+    with (
+        _no_bluez(),
+        _connect(FakeClient(), gone),
+        patch.object(pairing, "_REAPPEAR_DELAY", 0),
+        patch.object(pairing, "_REAPPEAR_TIMEOUT", 0),
+        pytest.raises(BruPairingError) as err,
+    ):
+        await BruPairing(ble_device()).async_run()
+    assert err.value.reason == "no_connection_slots"
+
+
 @pytest.mark.parametrize(
     "error", [BleakError("no bond"), NotImplementedError(), TimeoutError()]
 )

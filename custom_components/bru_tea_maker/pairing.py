@@ -43,6 +43,11 @@ PAIR_TIMEOUT = 120
 # under a second; a proxy gives up on encryption after 8 s.
 _CHECK_TIMEOUT = 30
 _UNPAIR_TIMEOUT = 10
+# After BlueZ forgets the bond it also forgets the device, and Home Assistant
+# has no adapter for it until its next advertisement (about 1 s apart in
+# pairing mode). Until then every connection attempt fails at once.
+_REAPPEAR_TIMEOUT = 15
+_REAPPEAR_DELAY = 1
 
 _pairings: dict[str, BruPairing] = {}
 
@@ -69,6 +74,14 @@ async def _forget_bond(client: BleakClientWithServiceCache) -> bool:
         LOGGER.debug("No old bond forgotten: %r", err)
         return False
     return True
+
+
+async def _drop(client: BleakClientWithServiceCache) -> None:
+    """Disconnect, ignoring a link that is already gone."""
+    # After unpair() on BlueZ, bleak's disconnect() closes its D-Bus
+    # connection and then fails an assertion about its services.
+    with suppress(BleakError, TimeoutError, AssertionError):
+        await client.disconnect()
 
 
 class BruPairing:
@@ -132,6 +145,18 @@ class BruPairing:
         except (BleakError, TimeoutError) as err:
             raise BruPairingError("cannot_connect") from err
 
+    async def _reconnect(self) -> BleakClientWithServiceCache:
+        """Connect again after forgetting the bond, once BRU is seen again."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _REAPPEAR_TIMEOUT
+        while True:
+            try:
+                return await self._connect()
+            except BruPairingError:
+                if loop.time() >= deadline:
+                    raise
+            await asyncio.sleep(_REAPPEAR_DELAY)
+
     async def _pair(self) -> None:
         """Pair from scratch, then disconnect without a request.
 
@@ -143,9 +168,8 @@ class BruPairing:
             if await _forget_bond(client):
                 # Forgetting the bond also ends the link: BlueZ at once, a
                 # proxy moments later while is_connected still says True.
-                with suppress(BleakError, TimeoutError):
-                    await client.disconnect()
-                client = await self._connect()
+                await _drop(client)
+                client = await self._reconnect()
             async with asyncio.timeout(PAIR_TIMEOUT):
                 await client.pair()
         except TimeoutError as err:
@@ -153,8 +177,7 @@ class BruPairing:
         except BleakError as err:
             raise BruPairingError("pair_rejected") from err
         finally:
-            with suppress(BleakError, TimeoutError):
-                await client.disconnect()
+            await _drop(client)
 
     async def _check(self) -> None:
         """Check on a new connection that BRU kept the bond and answers."""
@@ -180,8 +203,7 @@ class BruPairing:
         except (BleakError, TimeoutError) as err:
             raise BruPairingError("pair_not_kept") from err
         finally:
-            with suppress(BleakError, TimeoutError):
-                await client.disconnect()
+            await _drop(client)
 
 
 def _pairing_for(device: str) -> BruPairing:
