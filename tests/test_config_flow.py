@@ -7,9 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.bru_tea_maker import pairing
 from custom_components.bru_tea_maker.const import DOMAIN
-from custom_components.bru_tea_maker.pairing import BruPairingError, record_failure
+from custom_components.bru_tea_maker.pairing import BruPairingError
 from homeassistant.components.bluetooth import BaseHaRemoteScanner
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
 from homeassistant.const import CONF_ADDRESS
@@ -25,7 +24,6 @@ FLOW = "custom_components.bru_tea_maker.config_flow"
 @pytest.fixture(autouse=True)
 def bluetooth(enable_bluetooth: None) -> Generator[None]:
     """Show the tea maker as reachable through the local adapter."""
-    pairing._failures.clear()
     with (
         patch(f"{FLOW}.async_ble_device_from_address", return_value=ble_device()),
         patch(f"{FLOW}.async_discovered_service_info", return_value=[service_info()]),
@@ -33,7 +31,6 @@ def bluetooth(enable_bluetooth: None) -> Generator[None]:
         patch("custom_components.bru_tea_maker.async_setup_entry", return_value=True),
     ):
         yield
-    pairing._failures.clear()
 
 
 class FakePairing:
@@ -41,7 +38,7 @@ class FakePairing:
 
     instances: ClassVar[list[FakePairing]] = []
 
-    def __init__(self, _ble_device: Any) -> None:
+    def __init__(self, _ble_device: Any, _ble_device_callback: Any = None) -> None:
         loop = asyncio.get_running_loop()
         self.passkey: asyncio.Future[int] = loop.create_future()
         self.result: asyncio.Future[None] = loop.create_future()
@@ -210,6 +207,7 @@ async def test_update_mode_is_not_offered(hass: HomeAssistant) -> None:
     [
         (BruPairingError("pair_timeout"), "pair_timeout"),
         (BruPairingError("pair_rejected"), "pair_rejected"),
+        (BruPairingError("pair_not_kept"), "pair_not_kept"),
         (BruPairingError("cannot_connect"), "cannot_connect"),
         (BruPairingError("no_connection_slots"), "no_connection_slots"),
         (RuntimeError("unexpected"), "pairing_failed"),
@@ -237,30 +235,6 @@ async def test_failure_offers_retry(
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-async def test_lockout_hint_does_not_block(
-    hass: HomeAssistant, fake_pairing: type[FakePairing]
-) -> None:
-    """After a failure the wait is suggested once; Submit pairs right away."""
-    with patch.object(pairing.time, "monotonic", return_value=1000.0):
-        record_failure(ADDRESS)
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": SOURCE_USER}
-        )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_ADDRESS: ADDRESS}
-        )
-        assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "locked_out"
-        assert result["description_placeholders"] == {"minutes": "5"}
-        assert not fake_pairing.instances
-
-        # Still within the suggested wait: Submit pairs anyway.
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-    assert result["type"] is FlowResultType.SHOW_PROGRESS
-    fake_pairing.instances[0].result.set_result(None)
-    await _settle(hass)
-
-
 async def test_reauth(
     hass: HomeAssistant,
     fake_pairing: type[FakePairing],
@@ -275,7 +249,6 @@ async def test_reauth(
     result = await _progress_done(hass, result["flow_id"])
     assert result["step_id"] == "pair_failed"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-    # The fake pairing records no failure, so there is no lockout to wait out.
     assert result["step_id"] == "pair"
     fake_pairing.instances[1].result.set_result(None)
     result = await _progress_done(hass, result["flow_id"])
@@ -311,9 +284,9 @@ async def test_proxy_info(hass: HomeAssistant, fake_pairing: type[FakePairing]) 
 
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
         assert result["step_id"] == "pair"
-        fake_pairing.instances[0].result.set_exception(BruPairingError("pair_rejected"))
+        fake_pairing.instances[0].result.set_exception(BruPairingError("pair_not_kept"))
         result = await _progress_done(hass, result["flow_id"])
-        assert result["errors"] == {"base": "pair_rejected_proxy"}
+        assert result["errors"] == {"base": "pair_not_kept_proxy"}
 
         # The retry goes straight to pairing; the proxy info is shown once.
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})

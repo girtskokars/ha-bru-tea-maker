@@ -13,11 +13,8 @@ import pytest
 
 from custom_components.bru_tea_maker import pairing
 from custom_components.bru_tea_maker.pairing import (
-    LOCKOUT,
     BruPairing,
     BruPairingError,
-    lockout_remaining,
-    record_failure,
 )
 
 from .conftest import ADDRESS, ble_device
@@ -26,12 +23,13 @@ DEVICE_PATH = "/org/bluez/hci0/dev_" + ADDRESS.replace(":", "_")
 OTHER_PATH = "/org/bluez/hci0/dev_11_22_33_44_55_66"
 
 
+STATUS_REPLY = bytearray.fromhex("ff0a45010212345678a1")
+
+
 @pytest.fixture(autouse=True)
 def reset_pairing_state() -> Generator[None]:
-    """Start every test without failures or a registered agent."""
-    pairing._failures.clear()
+    """Check that every test leaves no agent or pairing behind."""
     yield
-    pairing._failures.clear()
     assert pairing._agent_users == 0
     assert not pairing._pairings
 
@@ -104,20 +102,50 @@ def bus() -> Generator[FakeBus]:
 
 
 class FakeClient:
-    """A connection to the tea maker for one pairing attempt."""
+    """The tea maker's connection, reused for every connect of an attempt."""
 
-    def __init__(self, pair: Any = None) -> None:
+    def __init__(
+        self,
+        pair: Any = None,
+        *,
+        unpair: Any = None,
+        drop_on_unpair: bool = False,
+        reply: bool = True,
+    ) -> None:
         self.pair = pair or AsyncMock()
         self.disconnect = AsyncMock()
+        self.unpair = unpair or AsyncMock(
+            side_effect=self._drop if drop_on_unpair else None
+        )
+        self.is_connected = True
+        self.reply = reply
+        self.written: list[bytes] = []
+        self._notify: Any = None
+
+    def _drop(self) -> None:
+        self.is_connected = False
+
+    async def start_notify(self, _uuid: str, callback: Any) -> None:
+        self._notify = callback
+
+    async def write_gatt_char(self, _uuid: str, data: bytes, response: bool) -> None:
+        self.written.append(bytes(data))
+        if self.reply:
+            self._notify(None, STATUS_REPLY)
 
 
-def _connect(client: FakeClient | BaseException) -> Any:
-    side_effect = client if isinstance(client, BaseException) else None
-    return patch.object(
-        pairing,
-        "establish_connection",
-        AsyncMock(return_value=client, side_effect=side_effect),
-    )
+def _connect(*clients: FakeClient | BaseException) -> Any:
+    """Answer each connect with the next client or error; the last repeats."""
+    queue = list(clients)
+
+    async def connect(*_args: Any, **_kwargs: Any) -> FakeClient:
+        client = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(client, BaseException):
+            raise client
+        client.is_connected = True
+        return client
+
+    return patch.object(pairing, "establish_connection", AsyncMock(side_effect=connect))
 
 
 async def test_agent_held_only_while_pairing(bus: FakeBus) -> None:
@@ -130,7 +158,8 @@ async def test_agent_held_only_while_pairing(bus: FakeBus) -> None:
     assert bus.disconnected
     # hci0 was made pairable for the pairing and is back to unpairable.
     assert bus.adapters == {"/org/bluez/hci0": False, "/org/bluez/hci1": True}
-    client.disconnect.assert_awaited_once()
+    # Once after pairing, once after the check.
+    assert client.disconnect.await_count == 2
 
 
 async def test_agent_removed_after_failure(bus: FakeBus) -> None:
@@ -247,40 +276,107 @@ async def test_agent_rejects_unconfirmed_code(bus: FakeBus) -> None:
 
 
 @pytest.mark.parametrize(
-    ("connect", "pair_error", "reason", "locked"),
+    ("connect", "pair_error", "reason"),
     [
-        (BleakOutOfConnectionSlotsError("full"), None, "no_connection_slots", False),
-        (BleakError("gone"), None, "cannot_connect", False),
-        (TimeoutError(), None, "cannot_connect", False),
-        (None, TimeoutError(), "pair_timeout", True),
-        (None, BleakError("rejected"), "pair_rejected", True),
+        (BleakOutOfConnectionSlotsError("full"), None, "no_connection_slots"),
+        (BleakError("gone"), None, "cannot_connect"),
+        (TimeoutError(), None, "cannot_connect"),
+        (None, TimeoutError(), "pair_timeout"),
+        (None, BleakError("rejected"), "pair_rejected"),
     ],
 )
 async def test_failure_reasons(
     connect: BaseException | None,
     pair_error: BaseException | None,
     reason: str,
-    locked: bool,
 ) -> None:
-    """Each failure names its reason; only failures at BRU start a lockout."""
+    """Each failure names its reason."""
     client = FakeClient(pair=AsyncMock(side_effect=pair_error))
-    message_bus = MagicMock()
-    message_bus.return_value.connect = AsyncMock(side_effect=OSError("no bus"))
     with (
-        patch.object(pairing, "MessageBus", message_bus),
+        _no_bluez(),
         _connect(connect or client),
         pytest.raises(BruPairingError) as err,
     ):
         await BruPairing(ble_device()).async_run()
     assert err.value.reason == reason
-    assert bool(lockout_remaining(ADDRESS)) is locked
 
 
-def test_lockout_runs_out() -> None:
-    """The remembered lockout runs out after LOCKOUT seconds."""
-    assert lockout_remaining(ADDRESS) == 0
-    with patch.object(pairing.time, "monotonic", return_value=1000.0):
-        record_failure(ADDRESS.lower())
-        assert lockout_remaining(ADDRESS) == LOCKOUT
-    with patch.object(pairing.time, "monotonic", return_value=1000.0 + LOCKOUT):
-        assert lockout_remaining(ADDRESS) == 0
+def _no_bluez() -> Any:
+    message_bus = MagicMock()
+    message_bus.return_value.connect = AsyncMock(side_effect=OSError("no bus"))
+    return patch.object(pairing, "MessageBus", message_bus)
+
+
+async def test_old_bond_forgotten_before_pairing() -> None:
+    """The adapter or proxy forgets its old bond, then pairs."""
+    calls: list[str] = []
+    client = FakeClient(
+        unpair=AsyncMock(side_effect=lambda: calls.append("unpair")),
+        pair=AsyncMock(side_effect=lambda: calls.append("pair")),
+    )
+    with _no_bluez(), _connect(client) as connect:
+        await BruPairing(ble_device()).async_run()
+    # Forget, pair, then resume the new bond for the check.
+    assert calls == ["unpair", "pair", "pair"]
+    assert connect.await_count == 2
+
+
+async def test_reconnect_after_forgetting_drops_the_link() -> None:
+    """BlueZ drops the link when it forgets the bond; pairing reconnects."""
+    client = FakeClient(drop_on_unpair=True)
+    with _no_bluez(), _connect(client) as connect:
+        await BruPairing(ble_device()).async_run()
+    assert connect.await_count == 3
+    assert client.pair.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "error", [BleakError("no bond"), NotImplementedError(), TimeoutError()]
+)
+async def test_nothing_to_forget(error: BaseException) -> None:
+    """No old bond, or a proxy too old to forget one, still pairs."""
+    client = FakeClient(unpair=AsyncMock(side_effect=error))
+    with _no_bluez(), _connect(client):
+        await BruPairing(ble_device()).async_run()
+    assert client.pair.await_count == 2
+
+
+async def test_check_asks_for_the_status() -> None:
+    """The check subscribes and asks for the status on a new connection."""
+    client = FakeClient()
+    with _no_bluez(), _connect(client):
+        await BruPairing(ble_device()).async_run()
+    assert client.written == [bytes.fromhex("ff044483")]
+
+
+@pytest.mark.parametrize(
+    ("client", "check_connect"),
+    [
+        (FakeClient(reply=False), None),
+        (FakeClient(), BleakError("gone")),
+    ],
+    ids=["no-reply", "no-reconnect"],
+)
+async def test_pairing_not_kept(
+    client: FakeClient, check_connect: BaseException | None
+) -> None:
+    """A pairing BRU did not keep fails the check."""
+    clients: list[FakeClient | BaseException] = [client]
+    if check_connect is not None:
+        clients.append(check_connect)
+    with (
+        _no_bluez(),
+        _connect(*clients),
+        patch.object(pairing, "_CHECK_TIMEOUT", 0.01),
+        pytest.raises(BruPairingError) as err,
+    ):
+        await BruPairing(ble_device()).async_run()
+    assert err.value.reason == "pair_not_kept"
+
+
+async def test_check_resume_fails() -> None:
+    """Resuming a bond BRU dropped fails the check, not the pairing."""
+    client = FakeClient(pair=AsyncMock(side_effect=[None, BleakError("error 97")]))
+    with _no_bluez(), _connect(client), pytest.raises(BruPairingError) as err:
+        await BruPairing(ble_device()).async_run()
+    assert err.value.reason == "pair_not_kept"

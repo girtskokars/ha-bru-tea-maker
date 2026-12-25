@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Mapping
-import math
 from typing import Any
 
 import probatio as vol
@@ -19,13 +18,14 @@ from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 
 from .const import DOMAIN, LOGGER
-from .pairing import BruPairing, BruPairingError, lockout_remaining
+from .pairing import BruPairing, BruPairingError
 
 ENTRY_TITLE = "BRU Tea Maker"
 _DOCS_URL = "https://github.com/girtskokars/ha-bru-tea-maker#esphome-bluetooth-proxy"
 
-# Failures a misconfigured proxy causes; through a proxy they get a hint.
-_PROXY_HINT_REASONS = {"pair_timeout", "pair_rejected"}
+# A proxy that cannot confirm the code pairs without one, and BRU then drops
+# the bond. Through a proxy this failure points to the proxy setup.
+_PROXY_HINT_REASONS = {"pair_not_kept"}
 
 
 class BruConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -38,7 +38,6 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         self._address = ""
         self._name = ""
         self._proxy_info_shown = False
-        self._lockout_hint_shown = False
         self._pairing: BruPairing | None = None
         self._pair_task: asyncio.Task[None] | None = None
         self._code_task: asyncio.Task[None] | None = None
@@ -147,24 +146,22 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Pair, until a code needs confirming here or the pairing ends."""
         if self._pair_task is None:
-            if not self._lockout_hint_shown and (
-                remaining := lockout_remaining(self._address)
-            ):
-                # Only a hint: whether, and how long, the tea maker refuses
-                # attempts after a failure is not known for sure.
-                self._lockout_hint_shown = True
-                return self.async_show_form(
-                    step_id="locked_out",
-                    description_placeholders={
-                        "minutes": str(math.ceil(remaining / 60))
-                    },
-                )
             ble_device = async_ble_device_from_address(
                 self.hass, self._address, connectable=True
             )
             if ble_device is None:
                 return self.async_abort(reason="cannot_connect")
-            self._pairing = pairing = BruPairing(ble_device)
+            # A local adapter that forgets the bond also forgets the device;
+            # the reconnect then needs the one Home Assistant sees again.
+            self._pairing = pairing = BruPairing(
+                ble_device,
+                lambda: (
+                    async_ble_device_from_address(
+                        self.hass, self._address, connectable=True
+                    )
+                    or ble_device
+                ),
+            )
             # Background tasks: HA cancels them quietly when it stops.
             self._pair_task = pair_task = self.hass.async_create_background_task(
                 pairing.async_run(), f"{DOMAIN} pairing {self._address}"
@@ -186,12 +183,6 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._pair_task.done():
             return self.async_show_progress_done(next_step_id="pair_done")
         return self.async_show_progress_done(next_step_id="confirm_code")
-
-    async def async_step_locked_out(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Try again, whether or not the user waited."""
-        return await self.async_step_pair()
 
     async def async_step_confirm_code(
         self, user_input: dict[str, Any] | None = None
@@ -247,7 +238,6 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         if reason in _PROXY_HINT_REASONS and self._proxy_names():
             reason = f"{reason}_proxy"
         self._pairing = self._pair_task = self._code_task = None
-        self._lockout_hint_shown = False
         return self.async_show_form(
             step_id="pair_failed",
             errors={"base": reason},
