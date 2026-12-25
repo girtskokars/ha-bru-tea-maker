@@ -81,6 +81,11 @@ the machine in pairing mode (Machine setup → Pair new device) for a new pairin
   The central must offer a capability that allows Numeric Comparison;
   `display_yes_no` with `sc_mitm_bond` works. The resulting bond is reported as
   mode 13 (`0x0D`: Secure Connections, MITM, bond).
+- Through an ESPHome proxy, the ESP32 must also confirm the code, and only a
+  `ble_client` with `on_numeric_comparison_request` can: the proxy does not
+  pass the request on to Home Assistant. Without one, the ESP32 logs
+  `Value for numeric comparison = …`, nothing answers, `bleak-esphome` gives
+  up after 30 s, and BRU shows "pairing failed".
 - Just Works pairing (a central with no display or input) completes, and BRU
   ends the link with `0x13` about 0.3 s later. The machine's screen does not
   change.
