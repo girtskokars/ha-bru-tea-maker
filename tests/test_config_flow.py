@@ -293,3 +293,65 @@ async def test_proxy_info(hass: HomeAssistant, fake_pairing: type[FakePairing]) 
         assert result["step_id"] == "pair"
         fake_pairing.instances[1].result.set_result(None)
         await _settle(hass)
+
+
+def _local(name: str) -> MagicMock:
+    device = MagicMock()
+    device.scanner.name = name
+    return device
+
+
+async def test_several_adapters(
+    hass: HomeAssistant, fake_pairing: type[FakePairing]
+) -> None:
+    """With more than one adapter in range the flow warns before pairing."""
+    with patch(
+        f"{FLOW}.async_scanner_devices_by_address",
+        return_value=[_local("hci0"), _local("hci1"), _proxy("kitchen-proxy")],
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ADDRESS: ADDRESS}
+        )
+        assert result["step_id"] == "several_adapters"
+        assert result["description_placeholders"]["adapters"] == (
+            "- hci0\n- hci1\n- kitchen-proxy"
+        )
+
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["step_id"] == "proxy_info"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["step_id"] == "pair"
+        fake_pairing.instances[0].result.set_exception(BruPairingError("pair_not_kept"))
+        result = await _progress_done(hass, result["flow_id"])
+        # Another adapter is the likelier cause than the proxy setup.
+        assert result["errors"] == {"base": "pair_not_kept_several"}
+        assert result["description_placeholders"]["adapters"] == (
+            "hci0, hci1, kitchen-proxy"
+        )
+
+        # The retry goes straight to pairing; the warning is shown once.
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["step_id"] == "pair"
+        fake_pairing.instances[1].result.set_result(None)
+        await _settle(hass)
+
+
+async def test_one_adapter_no_warning(
+    hass: HomeAssistant, fake_pairing: type[FakePairing]
+) -> None:
+    """A single local adapter goes straight to pairing."""
+    with patch(
+        f"{FLOW}.async_scanner_devices_by_address", return_value=[_local("hci0")]
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ADDRESS: ADDRESS}
+        )
+        assert result["step_id"] == "pair"
+        fake_pairing.instances[0].result.set_result(None)
+        await _settle(hass)

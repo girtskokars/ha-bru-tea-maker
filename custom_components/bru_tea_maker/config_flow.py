@@ -23,9 +23,10 @@ from .pairing import BruPairing, BruPairingError
 ENTRY_TITLE = "BRU Tea Maker"
 _DOCS_URL = "https://github.com/girtskokars/ha-bru-tea-maker#esphome-bluetooth-proxy"
 
-# A proxy that cannot confirm the code pairs without one, and BRU then drops
-# the bond. Through a proxy this failure points to the proxy setup.
-_PROXY_HINT_REASONS = {"pair_not_kept"}
+# The check found no bond. With several adapters in range the next connection
+# may have gone through one without it; through a proxy, the proxy may have
+# paired without a code, which BRU drops.
+_NOT_KEPT_REASONS = {"pair_not_kept"}
 
 
 class BruConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -38,6 +39,7 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         self._address = ""
         self._name = ""
         self._proxy_info_shown = False
+        self._several_adapters_shown = False
         self._pairing: BruPairing | None = None
         self._pair_task: asyncio.Task[None] | None = None
         self._code_task: asyncio.Task[None] | None = None
@@ -58,7 +60,7 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm setting up the discovered tea maker."""
         if user_input is not None:
-            return await self.async_step_proxy_info()
+            return await self.async_step_several_adapters()
         self._set_confirm_only()
         return self.async_show_form(
             step_id="bluetooth_confirm",
@@ -74,7 +76,7 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
             self._name = self._discovered[self._address]
             await self.async_set_unique_id(self._address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
-            return await self.async_step_proxy_info()
+            return await self.async_step_several_adapters()
 
         configured = self._async_current_ids()
         self._discovered = {
@@ -117,10 +119,30 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask for the tea maker to be put in pairing mode."""
         if user_input is not None:
-            return await self.async_step_proxy_info()
+            return await self.async_step_several_adapters()
         return self.async_show_form(
             step_id="reauth_confirm",
             description_placeholders={"name": self._name},
+        )
+
+    async def async_step_several_adapters(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Warn when more than one adapter or proxy can reach the tea maker.
+
+        The bond lives on the adapter that paired, but Home Assistant picks
+        the adapter for every connection, so another one can be chosen later.
+        """
+        adapters = [] if self._several_adapters_shown else self._adapter_names()
+        if user_input is not None or len(adapters) < 2:
+            return await self.async_step_proxy_info()
+        self._several_adapters_shown = True
+        return self.async_show_form(
+            step_id="several_adapters",
+            description_placeholders={
+                "name": self._name,
+                "adapters": "\n".join(f"- {name}" for name in adapters),
+            },
         )
 
     async def async_step_proxy_info(
@@ -233,15 +255,22 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
             self._address,
             err,
             err.__cause__ if err else None,
+            # A bug, not a pairing the tea maker refused: keep the traceback.
+            exc_info=None if isinstance(err, BruPairingError | None) else err,
         )
         reason = err.reason if isinstance(err, BruPairingError) else "pairing_failed"
-        if reason in _PROXY_HINT_REASONS and self._proxy_names():
-            reason = f"{reason}_proxy"
+        placeholders = {"docs_url": _DOCS_URL}
+        if reason in _NOT_KEPT_REASONS:
+            if len(adapters := self._adapter_names()) > 1:
+                reason = f"{reason}_several"
+                placeholders["adapters"] = ", ".join(adapters)
+            elif self._proxy_names():
+                reason = f"{reason}_proxy"
         self._pairing = self._pair_task = self._code_task = None
         return self.async_show_form(
             step_id="pair_failed",
             errors={"base": reason},
-            description_placeholders={"docs_url": _DOCS_URL},
+            description_placeholders=placeholders,
         )
 
     async def async_step_pair_failed(
@@ -263,6 +292,17 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         """Return once the code needs confirming or the pairing has ended."""
         waiting: set[asyncio.Future[Any]] = {pair_task, pairing.passkey}
         await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+
+    def _adapter_names(self) -> list[str]:
+        """Return the adapters and proxies that can connect to the tea maker."""
+        return sorted(
+            {
+                device.scanner.name
+                for device in async_scanner_devices_by_address(
+                    self.hass, self._address, connectable=True
+                )
+            }
+        )
 
     def _proxy_names(self) -> list[str]:
         """Return the names of Bluetooth proxies that can reach the tea maker."""

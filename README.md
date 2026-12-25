@@ -11,6 +11,9 @@ account is involved.
 - A Bluetooth adapter on the Home Assistant machine, within range of the tea
   maker, **or** an ESPHome Bluetooth proxy near the tea maker with the extra
   configuration described [below](#esphome-bluetooth-proxy).
+- Only one adapter or proxy within range of the tea maker. It keeps its
+  pairing with the one it paired through, while Home Assistant picks an
+  adapter again for every connection.
 
 ## Supported devices
 
@@ -214,6 +217,11 @@ Assistant.
   `max_connections` in the proxy's `esp32_ble` configuration (see
   [below](#esphome-bluetooth-proxy)), or disconnect another device from that
   proxy.
+- **More than one adapter in range.** Setup warns when more than one
+  Bluetooth adapter or proxy can reach the tea maker. Through any other than
+  the one it paired with, it cannot be reached, so connections fail at random
+  and Home Assistant soon asks you to pair again. Disable the others under
+  **Settings → Devices & services → Bluetooth**, or move them out of range.
 - **Home Assistant asks you to pair again.** The pairing was lost. Follow the
   prompt and pair as you did during setup. Home Assistant asks only after
   three failed pairing attempts in a row.
