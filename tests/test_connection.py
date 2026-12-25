@@ -3,7 +3,10 @@
 import time
 from unittest.mock import patch
 
+import pytest
+
 from homeassistant.components.bluetooth import BluetoothChange
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -168,16 +171,40 @@ async def test_advertisement_callback_registered(
     unregister.assert_called_once()
 
 
-async def test_unload_offers_the_tea_maker_again(
+@pytest.mark.parametrize("disabled", [False, True], ids=["loaded", "disabled"])
+async def test_removal_offers_the_tea_maker_again(
+    hass: HomeAssistant,
+    enable_bluetooth: None,
+    fake_bru: FakeBru,
+    config_entry: MockConfigEntry,
+    disabled: bool,
+) -> None:
+    """Removing the entry, loaded or disabled, offers the tea maker again."""
+    if disabled:
+        await hass.config_entries.async_set_disabled_by(
+            config_entry.entry_id, ConfigEntryDisabler.USER
+        )
+    else:
+        await _setup(hass, config_entry)
+    with patch(
+        "custom_components.bru_tea_maker.bluetooth.async_rediscover_address"
+    ) as rediscover:
+        await hass.config_entries.async_remove(config_entry.entry_id)
+        await hass.async_block_till_done()
+    rediscover.assert_called_once_with(hass, ADDRESS)
+
+
+async def test_unload_does_not_offer_it_again(
     hass: HomeAssistant,
     enable_bluetooth: None,
     fake_bru: FakeBru,
     config_entry: MockConfigEntry,
 ) -> None:
-    """After unloading, the tea maker can be discovered again without a restart."""
+    """Unloading, as on a reload or restart, does not offer it again."""
     await _setup(hass, config_entry)
     with patch(
         "custom_components.bru_tea_maker.bluetooth.async_rediscover_address"
     ) as rediscover:
         assert await hass.config_entries.async_unload(config_entry.entry_id)
-    rediscover.assert_called_once_with(hass, ADDRESS)
+        await hass.async_block_till_done()
+    rediscover.assert_not_called()

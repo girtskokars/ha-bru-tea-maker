@@ -1,7 +1,7 @@
 """The BRU Tea Maker integration."""
 
 from homeassistant.components import bluetooth
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -65,13 +65,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: BruConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: BruConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        # Offer the tea maker again once its entry is removed, without a
-        # restart. A discovery for an entry that is still there just aborts.
-        bluetooth.async_rediscover_address(hass, entry.runtime_data.address)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: BruConfigEntry) -> None:
-    """Forget the removed tea maker's pairing failures."""
+    """Forget the removed tea maker's pairing failures and offer it again.
+
+    Also runs for a disabled entry, which is never loaded.
+    """
+    address = entry.data[CONF_ADDRESS]
     async_clear_pair_failures(hass, entry.entry_id)
+    # Offer it again without a restart.
+    bluetooth.async_rediscover_address(hass, address)
