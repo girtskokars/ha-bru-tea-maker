@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
@@ -10,7 +12,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache_with_extra_data,
 )
 
-from .conftest import SETUP_REPLY, FakeBru, preset_frame
+from .conftest import SETUP_REPLY, FakeBru, preset_frame, status_frame
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -221,3 +223,21 @@ async def test_presets_retried_once(
     setups = [frame for frame in fake_bru.written if frame[2] == 0x2A]
     assert len(setups) == 2
     assert hass.states.get("select.bru_tea_maker_preset").state == STATE_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    "case", [(4, False), (25, False), (99, True)], ids=["start", "phase", "unknown"]
+)
+@pytest.mark.usefixtures("enable_bluetooth")
+async def test_unknown_brew_status_logged(
+    hass: HomeAssistant,
+    fake_bru: FakeBru,
+    config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+    case: tuple[int, bool],
+) -> None:
+    """Only a brew sub-code that is neither a phase nor a start frame is reported."""
+    sub_code, logged = case
+    fake_bru.status = status_frame(5, sub_code)
+    await _setup(hass, config_entry)
+    assert ("Unknown status 5/" in caplog.text) is logged

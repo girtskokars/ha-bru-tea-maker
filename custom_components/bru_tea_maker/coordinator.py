@@ -26,6 +26,7 @@ from .const import (
     AWAKE_UPDATE_INTERVAL,
     BREW_NAME,
     BREW_PHASES,
+    BREW_START_SUB_CODES,
     BUSY_STATUSES,
     COMMAND_UUID,
     DEFAULT_SETTINGS,
@@ -235,7 +236,9 @@ class BruCoordinator(DataUpdateCoordinator[BruStatus]):
         self.last_status_frame = frame
         self._missed_poll = False
         if status.status is None or (
-            status.code == STATUS_BREWING and status.sub_code not in BREW_PHASES
+            status.code == STATUS_BREWING
+            and status.sub_code not in BREW_PHASES
+            and status.sub_code not in BREW_START_SUB_CODES
         ):
             self._log_unknown_status(status)
         self.update_interval = (

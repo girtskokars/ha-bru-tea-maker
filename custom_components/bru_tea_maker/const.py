@@ -69,6 +69,10 @@ BREW_PHASES = {
     32: "hot_water",
 }
 
+# The first frames after a start keep the previous status's sub-code, or
+# show 227 on 160626-2, before the first phase.
+BREW_START_SUB_CODES = {2, 4, 10, 15, 227}
+
 # Second status byte while a prompt is on the screen.
 MESSAGE_NONE = "none"
 MESSAGES = {
