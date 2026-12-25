@@ -19,6 +19,10 @@ it is supported:
   adapter: on firmware `160626-2` (6 November 2026), then on `061026-1` after a
   firmware update (7 November 2026), then on `251126-1` after another
   (18 December 2026).
+- ESPHome logs from an ESP32-S3 Bluetooth proxy on ESPHome 2026.12.2 and a
+  standalone script talking to the same unit through it with `aioesphomeapi`,
+  no integration code involved (`251126-1`, 25 December 2026). See
+  [Pairing](#pairing).
 - The integration's original code, written against firmware `160626-2` or
   similar (see [Firmware differences](#firmware-differences)).
 
@@ -50,6 +54,7 @@ or `0x2A28` (inferred).
 - During a firmware update it advertises as `BRU_U`, at its address plus one
   (`F4:14:14:22:E7:40`), and is back under its usual name and address
   afterwards (verified).
+- It uses a random static address (address type 1) (verified).
 - Whether it advertises while connected is unknown.
 
 ## Transport
@@ -61,10 +66,41 @@ or `0x2A28` (inferred).
   captures contain no GATT discovery, so they show attribute handles but not
   which UUID each handle belongs to. The app subscribed to notifications on
   every BRU connection in the captures (verified).
-- The link must be encrypted before BRU accepts anything, including the
-  notification subscription. Resuming an existing bond takes well under a
-  second. The first pairing needs the machine in pairing mode. (Original code
-  comments; resume time verified from proxy logs.)
+- Connecting and service discovery need no pairing, and BRU keeps an
+  unpaired connection open. Turning on notifications (writing the CCCD) on an
+  unpaired link is refused with ATT error 5, Insufficient authentication, and
+  the link stays up (verified). See [Pairing](#pairing).
+
+## Pairing
+
+All verified on `251126-1` through an ESPHome proxy (25 December 2026), with
+the machine in pairing mode (Machine setup → Pair new device) for a new pairing.
+
+- BRU requires an authenticated LE Secure Connections bond, made by Numeric
+  Comparison: it shows a 6-digit code and the user accepts it on the machine.
+  The central must offer a capability that allows Numeric Comparison;
+  `display_yes_no` with `sc_mitm_bond` works. The resulting bond is reported as
+  mode 13 (`0x0D`: Secure Connections, MITM, bond).
+- Just Works pairing (a central with no display or input) completes, and BRU
+  ends the link with `0x13` about 0.3 s later. The machine's screen does not
+  change.
+- After a new pairing BRU shows "new device paired successfully". A request
+  sent right after the pairing completes (a CCCD write 0.01 s later) makes BRU
+  stop responding and restart instead: the link ends with `0x08`, connection
+  timeout, and the bond is not kept. With no request for 20 s after pairing,
+  the pairing succeeded. How long BRU needs is not known.
+- Resuming the bond on a later connection takes about 0.2 s and needs no
+  pairing mode. A request straight after resuming is fine: notifications and a
+  status reply worked 0.1 s after encryption.
+- When BRU does not answer an encryption request, the ESP32 gives up after 8 s
+  with `LE encryption failed (status 0x08)` and reports authentication failure
+  reason 97; through `bleak-esphome` this surfaces as
+  `Pairing failed due to error: 97`.
+- Rejecting the code on the machine shows "pairing failed"; the ESP32
+  reports authentication failure reason 102 and BRU ends the link with `0x13`.
+- There is no lockout after a failed pairing: a new pairing succeeded 68 s
+  after a rejected one.
+- BRU cannot forget a pairing from its own menu.
 
 ## Frame format
 

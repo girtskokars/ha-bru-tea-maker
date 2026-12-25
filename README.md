@@ -195,8 +195,7 @@ Assistant.
 ## Troubleshooting
 
 - **Pairing failed.** The setup dialog says what went wrong and lets you try
-  again. After a failed attempt the tea maker may refuse new ones for a few
-  minutes; the dialog then suggests how long to wait.
+  again. Put the tea maker back in pairing mode first.
 - **The tea maker is not found.** Setup lists what to check and searches
   again when you press **Submit**. Move the tea maker within Bluetooth range
   of Home Assistant or of a Bluetooth proxy.
@@ -217,11 +216,9 @@ Assistant.
   proxy.
 - **Home Assistant asks you to pair again.** The pairing was lost. Follow the
   prompt and pair as you did during setup. Home Assistant asks only after
-  three failed pairing attempts in a row; one cut short by a dropped
-  connection does not count.
-- **Pairing from scratch.** Remove the integration entry. On a local
-  adapter, also remove the old pairing from the Home Assistant machine with
-  `bluetoothctl remove AA:BB:CC:DD:EE:FF`. Then set it up again.
+  three failed pairing attempts in a row.
+- **Pairing from scratch.** Remove the integration entry and set it up again.
+  Setup first clears the old pairing from the Bluetooth adapter or proxy.
 - **Reporting a problem.** On the device page, choose **Download
   diagnostics** and attach the file to the issue. It contains the recent
   messages to and from the tea maker and its firmware version, but not its
@@ -237,14 +234,14 @@ Assistant.
 
 ## ESPHome Bluetooth proxy
 
-A standard ESPHome Bluetooth proxy cannot pair with the tea maker, because it
-has no way to confirm the pairing code. Add the following to the proxy's
+A standard ESPHome Bluetooth proxy cannot confirm the pairing code, and the
+tea maker rejects a pairing without it. Add the following to the proxy's
 configuration, with your tea maker's Bluetooth address, and install it on the
 proxy before setting up the integration:
 
 ```yaml
 esp32_ble:
-  io_capability: keyboard_display
+  io_capability: display_yes_no
   auth_req_mode: sc_mitm_bond
   max_connections: 4
 
@@ -262,15 +259,22 @@ ble_client:
             accept: true
 ```
 
-The proxy then confirms the code on its own. During setup Home Assistant does
-not show the code; you only accept it on the tea maker's screen. When the tea
-maker is reached through a proxy, the setup dialog shows this configuration
-with the tea maker's address already filled in.
+- `io_capability: display_yes_no` and `auth_req_mode: sc_mitm_bond` make the
+  proxy pair with a code, as the tea maker requires.
+- The `ble_client` entry is the only way ESPHome can accept that code. It
+  never connects on its own (`auto_connect: false`).
+- `max_connections: 4` leaves room for the `ble_client` next to the proxy's
+  own connections; ESPHome asks for it.
+
+During setup Home Assistant does not show the code; you only accept it on the
+tea maker's screen. When the tea maker is reached through a proxy, the setup
+dialog shows this configuration with the tea maker's address already filled
+in.
 
 To find the address otherwise: the **Add integration** device list shows it,
 as `BRU… (AA:BB:CC:DD:EE:FF)`.
 
-Tested with ESPHome 2026.9.
+Tested with ESPHome 2026.12.2.
 
 ## Protocol notes
 
