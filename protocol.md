@@ -88,7 +88,8 @@ the machine in pairing mode (Machine setup → Pair new device) for a new pairin
   sent right after the pairing completes (a CCCD write 0.01 s later) makes BRU
   stop responding and restart instead: the link ends with `0x08`, connection
   timeout, and the bond is not kept. With no request for 20 s after pairing,
-  the pairing succeeded. How long BRU needs is not known.
+  the pairing succeeded. Disconnecting right after pairing, with no request,
+  also keeps the bond: resuming it on a new connection 0.5 s later worked.
 - Resuming the bond on a later connection takes about 0.2 s and needs no
   pairing mode. A request straight after resuming is fine: notifications and a
   status reply worked 0.1 s after encryption.
@@ -100,6 +101,10 @@ the machine in pairing mode (Machine setup → Pair new device) for a new pairin
   reports authentication failure reason 102 and BRU ends the link with `0x13`.
 - There is no lockout after a failed pairing: a new pairing succeeded 68 s
   after a rejected one.
+- A bond from Just Works pairing is not kept: resuming it on the next
+  connection fails with `LE encryption failed (status 0x13)`, error 97.
+- Removing the bond on the ESP32 (`unpair`) ends the link too, about 0.1 s
+  later, before the disconnect reaches Home Assistant.
 - BRU cannot forget a pairing from its own menu.
 
 ## Frame format

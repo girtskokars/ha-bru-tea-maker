@@ -109,21 +109,15 @@ class FakeClient:
         pair: Any = None,
         *,
         unpair: Any = None,
-        drop_on_unpair: bool = False,
         reply: bool = True,
     ) -> None:
         self.pair = pair or AsyncMock()
         self.disconnect = AsyncMock()
-        self.unpair = unpair or AsyncMock(
-            side_effect=self._drop if drop_on_unpair else None
-        )
+        self.unpair = unpair or AsyncMock()
         self.is_connected = True
         self.reply = reply
         self.written: list[bytes] = []
         self._notify: Any = None
-
-    def _drop(self) -> None:
-        self.is_connected = False
 
     async def start_notify(self, _uuid: str, callback: Any) -> None:
         self._notify = callback
@@ -158,8 +152,8 @@ async def test_agent_held_only_while_pairing(bus: FakeBus) -> None:
     assert bus.disconnected
     # hci0 was made pairable for the pairing and is back to unpairable.
     assert bus.adapters == {"/org/bluez/hci0": False, "/org/bluez/hci1": True}
-    # Once after pairing, once after the check.
-    assert client.disconnect.await_count == 2
+    # After forgetting the old bond, after pairing and after the check.
+    assert client.disconnect.await_count == 3
 
 
 async def test_agent_removed_after_failure(bus: FakeBus) -> None:
@@ -308,26 +302,22 @@ def _no_bluez() -> Any:
 
 
 async def test_old_bond_forgotten_before_pairing() -> None:
-    """The adapter or proxy forgets its old bond, then pairs."""
+    """Forgetting the bond ends the link, so pairing uses a new connection.
+
+    Through a proxy is_connected still says True for a moment after the
+    bond is forgotten.
+    """
     calls: list[str] = []
     client = FakeClient(
         unpair=AsyncMock(side_effect=lambda: calls.append("unpair")),
         pair=AsyncMock(side_effect=lambda: calls.append("pair")),
     )
+    client.disconnect = AsyncMock(side_effect=lambda: calls.append("disconnect"))
     with _no_bluez(), _connect(client) as connect:
         await BruPairing(ble_device()).async_run()
-    # Forget, pair, then resume the new bond for the check.
-    assert calls == ["unpair", "pair", "pair"]
-    assert connect.await_count == 2
-
-
-async def test_reconnect_after_forgetting_drops_the_link() -> None:
-    """BlueZ drops the link when it forgets the bond; pairing reconnects."""
-    client = FakeClient(drop_on_unpair=True)
-    with _no_bluez(), _connect(client) as connect:
-        await BruPairing(ble_device()).async_run()
+    # Forget, reconnect, pair, then resume the new bond for the check.
+    assert calls == ["unpair", "disconnect", "pair", "disconnect", "pair", "disconnect"]
     assert connect.await_count == 3
-    assert client.pair.await_count == 2
 
 
 @pytest.mark.parametrize(
@@ -336,9 +326,10 @@ async def test_reconnect_after_forgetting_drops_the_link() -> None:
 async def test_nothing_to_forget(error: BaseException) -> None:
     """No old bond, or a proxy too old to forget one, still pairs."""
     client = FakeClient(unpair=AsyncMock(side_effect=error))
-    with _no_bluez(), _connect(client):
+    with _no_bluez(), _connect(client) as connect:
         await BruPairing(ble_device()).async_run()
     assert client.pair.await_count == 2
+    assert connect.await_count == 2
 
 
 async def test_check_asks_for_the_status() -> None:
@@ -361,7 +352,8 @@ async def test_pairing_not_kept(
     client: FakeClient, check_connect: BaseException | None
 ) -> None:
     """A pairing BRU did not keep fails the check."""
-    clients: list[FakeClient | BaseException] = [client]
+    # One connection to forget the old bond, one to pair.
+    clients: list[FakeClient | BaseException] = [client, client]
     if check_connect is not None:
         clients.append(check_connect)
     with (

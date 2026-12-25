@@ -55,18 +55,20 @@ class BruPairingError(Exception):
         self.reason = reason
 
 
-async def _forget_bond(client: BleakClientWithServiceCache) -> None:
+async def _forget_bond(client: BleakClientWithServiceCache) -> bool:
     """Make the adapter or proxy forget its bond with the tea maker.
 
     A bond BRU no longer has makes the next pairing fail: the adapter tries
     the old key instead of pairing. A proxy can only forget it while
-    connected; BlueZ removes the device and with it the connection.
+    connected. Returns whether a bond was forgotten.
     """
     try:
         async with asyncio.timeout(_UNPAIR_TIMEOUT):
             await client.unpair()
     except (BleakError, NotImplementedError, TimeoutError) as err:
         LOGGER.debug("No old bond forgotten: %r", err)
+        return False
+    return True
 
 
 class BruPairing:
@@ -138,8 +140,11 @@ class BruPairing:
         """
         client = await self._connect()
         try:
-            await _forget_bond(client)
-            if not client.is_connected:
+            if await _forget_bond(client):
+                # Forgetting the bond also ends the link: BlueZ at once, a
+                # proxy moments later while is_connected still says True.
+                with suppress(BleakError, TimeoutError):
+                    await client.disconnect()
                 client = await self._connect()
             async with asyncio.timeout(PAIR_TIMEOUT):
                 await client.pair()
