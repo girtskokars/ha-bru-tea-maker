@@ -2,7 +2,6 @@
 
 import pytest
 
-from custom_components.bru_tea_maker import pairing
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -91,39 +90,27 @@ async def test_reauth_after_three_failed_pairings(
     assert len(_reauth_flows(hass)) == 1
 
 
-@pytest.mark.parametrize(
-    ("flag", "callback"),
-    [(False, True), (True, False)],
-    ids=["callback-only", "flag-only"],
-)
 @pytest.mark.usefixtures("enable_bluetooth")
-async def test_dropped_link_is_not_a_failed_pairing(
+async def test_dropped_link_counts_as_a_failed_pairing(
     hass: HomeAssistant,
     fake_bru: FakeBru,
     config_entry: MockConfigEntry,
-    flag: bool,
-    callback: bool,
 ) -> None:
-    """A pairing cut short by a lost link never asks to pair again."""
-    pairing._failures.clear()
+    """A missing bond also ends the link, so a drop during pairing counts."""
 
     async def pair() -> None:
-        if flag:
-            fake_bru.connected = False
-        if callback and fake_bru.disconnected_callback is not None:
-            fake_bru.disconnected_callback(fake_bru)
+        fake_bru.drop()
         raise TimeoutError
 
     fake_bru.pair = pair  # type: ignore[method-assign]
     await _setup(hass, config_entry)
-    for _ in range(3):
+    for _ in range(2):
         assert config_entry.state is ConfigEntryState.SETUP_RETRY
         fake_bru.connected = True
         await hass.config_entries.async_reload(config_entry.entry_id)
         await hass.async_block_till_done()
-    assert config_entry.state is ConfigEntryState.SETUP_RETRY
-    assert not _reauth_flows(hass)
-    assert pairing.lockout_remaining(config_entry.data["address"]) == 0
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert len(_reauth_flows(hass)) == 1
 
 
 async def test_successful_pairing_resets_the_count(
@@ -147,20 +134,6 @@ async def test_successful_pairing_resets_the_count(
     await hass.async_block_till_done()
     assert config_entry.state is ConfigEntryState.SETUP_RETRY
     assert not _reauth_flows(hass)
-
-
-async def test_failed_pairing_records_lockout(
-    hass: HomeAssistant,
-    enable_bluetooth: None,
-    fake_bru: FakeBru,
-    config_entry: MockConfigEntry,
-) -> None:
-    """Every failed attempt counts toward the tea maker's lockout."""
-    pairing._failures.clear()
-    fake_bru.pair_error = TimeoutError()
-    await _setup(hass, config_entry)
-    assert pairing.lockout_remaining(config_entry.data["address"]) > 0
-    pairing._failures.clear()
 
 
 async def test_removed_entry_forgets_failures(

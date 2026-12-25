@@ -38,7 +38,6 @@ from .const import (
     STATUS_BREWING,
     STATUS_UUID,
 )
-from .pairing import record_failure
 from .protocol import (
     OP_PRESET,
     OP_SETUP,
@@ -69,9 +68,10 @@ _REPLY_TIMEOUT = 3
 # connection's notification subscription in BlueZ, and every later
 # notification then arrives once more per leftover subscription.
 _DISCONNECT_TIMEOUT = 15
-# One slow or lost pairing attempt is not a missing bond: a link that drops
-# mid-attempt can cut one short. Only this many failures in a row are taken to
-# mean the bond is gone.
+# One failed attempt is not a missing bond: a flaky link can cut one short.
+# Only this many failures in a row are taken to mean the bond is gone. Through
+# a proxy a missing bond also ends the link (BRU stops answering and the proxy
+# gives up after 8 s), so a dropped link counts like any other failure.
 _PAIR_FAILURES_BEFORE_REAUTH = 3
 _PAIR_FAILURES_KEY: HassKey[dict[str, int]] = HassKey(f"{DOMAIN}_pair_failures")
 # Commands and replies kept for the diagnostics.
@@ -269,16 +269,7 @@ class BruCoordinator(DataUpdateCoordinator[BruStatus]):
             async with asyncio.timeout(_ENCRYPT_TIMEOUT):
                 await client.pair()
         except (BleakError, TimeoutError) as err:
-            # A link that drops during the attempt says nothing about the
-            # bond: retry as after any lost connection. Through a proxy,
-            # is_connected can lag behind the disconnect callback.
-            if self._client is not client or not client.is_connected:
-                LOGGER.debug("The link dropped while pairing: %r", err)
-                raise
             await self._disconnect()
-            # Each failed attempt makes the tea maker refuse new ones for a
-            # while; the re-pair flow tells the user how long to wait.
-            record_failure(self.address)
             self._pair_failures += 1
             LOGGER.warning(
                 "Pairing attempt %d of %d failed: %r. If it keeps failing, "
@@ -297,8 +288,7 @@ class BruCoordinator(DataUpdateCoordinator[BruStatus]):
                         "attempts": str(_PAIR_FAILURES_BEFORE_REAUTH),
                     },
                 ) from err
-            # Retrying cannot fix a missing bond, and every failed attempt
-            # makes BRU refuse new ones for about five minutes.
+            # Retrying cannot fix a missing bond.
             self._pair_failures = 0
             self._auth_failed = True
             raise ConfigEntryAuthFailed(
