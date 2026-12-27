@@ -198,7 +198,9 @@ Assistant.
 ## Troubleshooting
 
 - **Pairing failed.** The setup dialog says what went wrong and lets you try
-  again. Put the tea maker back in pairing mode first.
+  again. Put the tea maker back in pairing mode first. If it fails even though
+  you accepted the code on the tea maker, unplug the tea maker for 30 seconds
+  and try again.
 - **The tea maker is not found.** Setup lists what to check and searches
   again when you press **Submit**. Move the tea maker within Bluetooth range
   of Home Assistant or of a Bluetooth proxy.

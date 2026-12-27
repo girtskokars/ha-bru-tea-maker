@@ -109,6 +109,29 @@ async def test_local_adapter_shows_code(
     assert result["data"] == {CONF_ADDRESS: ADDRESS}
 
 
+async def test_code_confirmed_too_late(
+    hass: HomeAssistant, fake_pairing: type[FakePairing]
+) -> None:
+    """A code confirmed after the tea maker gave up is reported as such."""
+    result = await _start_user_flow(hass)
+    attempt = fake_pairing.instances[0]
+    attempt.passkey.set_result(42)
+    result = await _progress_done(hass, result["flow_id"])
+    attempt.result.set_exception(BruPairingError("pair_rejected"))
+    await _settle(hass)
+    result = dict(await hass.config_entries.flow.async_configure(result["flow_id"], {}))
+    if result["type"] is FlowResultType.SHOW_PROGRESS_DONE:
+        result = dict(await hass.config_entries.flow.async_configure(result["flow_id"]))
+    assert result["step_id"] == "pair_failed"
+    assert result["errors"] == {"base": "pair_timeout"}
+
+    # The next attempt reports its own failure.
+    result = dict(await hass.config_entries.flow.async_configure(result["flow_id"], {}))
+    fake_pairing.instances[1].result.set_exception(BruPairingError("pair_rejected"))
+    result = await _progress_done(hass, result["flow_id"])
+    assert result["errors"] == {"base": "pair_rejected"}
+
+
 async def test_code_format(
     hass: HomeAssistant, fake_pairing: type[FakePairing]
 ) -> None:

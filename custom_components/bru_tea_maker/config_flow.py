@@ -43,6 +43,7 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         self._pairing: BruPairing | None = None
         self._pair_task: asyncio.Task[None] | None = None
         self._code_task: asyncio.Task[None] | None = None
+        self._confirmed_late = False
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
@@ -218,6 +219,9 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
                 # Six digits in one block, as the tea maker shows it.
                 description_placeholders={"code": f"{passkey:06d}"},
             )
+        # The form stays open after the tea maker gives up on the code.
+        assert self._pair_task is not None
+        self._confirmed_late = self._pair_task.done()
         self._pairing.confirm()
         return await self.async_step_pair_finish()
 
@@ -259,6 +263,9 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
             exc_info=None if isinstance(err, BruPairingError | None) else err,
         )
         reason = err.reason if isinstance(err, BruPairingError) else "pairing_failed"
+        if self._confirmed_late and reason == "pair_rejected":
+            reason = "pair_timeout"
+        self._confirmed_late = False
         placeholders = {"docs_url": _DOCS_URL}
         if reason in _NOT_KEPT_REASONS:
             if len(adapters := self._adapter_names()) > 1:

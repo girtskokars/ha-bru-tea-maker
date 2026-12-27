@@ -5,6 +5,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from bleak.backends import BleakBackend
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakOutOfConnectionSlotsError
@@ -37,8 +38,13 @@ def reset_pairing_state() -> Generator[None]:
 class FakeBus:
     """The system bus with BlueZ on it, recording the calls made."""
 
-    def __init__(self, adapters: dict[str, bool]) -> None:
+    def __init__(
+        self, adapters: dict[str, bool], paired: dict[str, bool] | None = None
+    ) -> None:
         self.adapters = dict(adapters)
+        # Device paths of the tea maker, and whether each is paired.
+        self.paired = dict(paired or {})
+        self.removed: list[str] = []
         self.registered: list[str] = []
         self.unregistered: list[str] = []
         self.exported: Any = None
@@ -54,14 +60,24 @@ class FakeBus:
         def get_interface(name: str) -> Any:
             interface = MagicMock()
             if name == "org.freedesktop.DBus.ObjectManager":
-                interface.call_get_managed_objects = AsyncMock(
-                    return_value={
-                        adapter: {
-                            "org.bluez.Adapter1": {"Pairable": Variant("b", value)}
+                objects: dict[str, Any] = {
+                    adapter: {"org.bluez.Adapter1": {"Pairable": Variant("b", value)}}
+                    for adapter, value in bus.adapters.items()
+                }
+                for device, paired in bus.paired.items():
+                    objects[device] = {
+                        "org.bluez.Device1": {
+                            "Address": Variant("s", ble_device().address),
+                            "Paired": Variant("b", paired),
                         }
-                        for adapter, value in bus.adapters.items()
                     }
-                )
+                interface.call_get_managed_objects = AsyncMock(return_value=objects)
+            elif name == "org.bluez.Adapter1":
+
+                async def remove_device(device: str) -> None:
+                    bus.removed.append(device)
+
+                interface.call_remove_device = remove_device
             elif name == "org.freedesktop.DBus.Properties":
 
                 async def set_property(_iface: str, _name: str, value: Any) -> None:
@@ -110,10 +126,13 @@ class FakeClient:
         *,
         unpair: Any = None,
         reply: bool = True,
+        backend_id: str = "esphome",
     ) -> None:
         self.pair = pair or AsyncMock()
         self.disconnect = AsyncMock()
         self.unpair = unpair or AsyncMock()
+        # A proxy unless a test says otherwise.
+        self.backend_id = backend_id
         self.is_connected = True
         self.reply = reply
         self.written: list[bytes] = []
@@ -409,3 +428,31 @@ async def test_check_resume_fails() -> None:
     with _no_bluez(), _connect(client), pytest.raises(BruPairingError) as err:
         await BruPairing(ble_device()).async_run()
     assert err.value.reason == "pair_not_kept"
+
+
+_DEVICE = "/org/bluez/hci1/dev_F4_14_14_22_E7_3F"
+
+
+@pytest.mark.parametrize("paired", [True, False], ids=["paired", "not-paired"])
+async def test_bluez_bond_forgotten_without_connecting(paired: bool) -> None:
+    """On BlueZ the old bond goes over D-Bus, before any connection.
+
+    In pairing mode BRU starts pairing as soon as something connects, so a
+    connection only to forget the bond would cancel that pairing.
+    """
+    fake = FakeBus(
+        {"/org/bluez/hci0": True, "/org/bluez/hci1": True}, {_DEVICE: paired}
+    )
+    message_bus = MagicMock()
+    message_bus.return_value.connect = AsyncMock(return_value=fake)
+    client = FakeClient(backend_id=BleakBackend.BLUEZ_DBUS)
+    with (
+        patch.object(pairing, "MessageBus", message_bus),
+        _connect(client) as connect,
+    ):
+        await BruPairing(ble_device()).async_run()
+    # Only a paired device is removed; an unpaired one stays known to BlueZ.
+    assert fake.removed == ([_DEVICE] if paired else [])
+    client.unpair.assert_not_awaited()
+    # One connection to pair, one for the check.
+    assert connect.await_count == 2

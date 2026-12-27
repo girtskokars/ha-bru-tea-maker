@@ -110,6 +110,16 @@ the machine in pairing mode (Machine setup → Pair new device) for a new pairin
   connection fails with `LE encryption failed (status 0x13)`, error 97.
 - Removing the bond on the ESP32 (`unpair`) ends the link too, about 0.1 s
   later, before the disconnect reaches Home Assistant.
+- BRU keeps pairings with several centrals at once: two local adapters and a
+  proxy each resumed their own (27 December 2026). Pairing again with one
+  replaces only that one. The pairings survive a power cut.
+- BRU can get stuck so that no new pairing completes, on any adapter: it shows
+  the code and the user accepts it, but BRU never sends its last check value
+  (SMP DHKey Check) and ends the link with `0x13` 30 s after the pairing
+  request. Unplugging it for 30 seconds fixes this. The cause is unknown; one
+  code left unanswered does not trigger it.
+- BRU answers a pairing request over a local adapter whether the central
+  offers `DisplayYesNo` or `KeyboardDisplay`.
 - BRU cannot forget a pairing from its own menu.
 
 ## Frame format
