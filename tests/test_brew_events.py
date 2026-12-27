@@ -92,7 +92,7 @@ async def test_held_back_start(
     fake_bru: FakeBru,
     config_entry: MockConfigEntry,
 ) -> None:
-    """A start with the lid open starts once the lid is closed (H1)."""
+    """A start with the lid open starts once the lid is closed."""
     await _setup(hass, config_entry, fake_bru, MENU)
     events = await _run(hass, config_entry, fake_bru, STARTING, CLOSE_LID)
     assert events == []

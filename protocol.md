@@ -104,8 +104,12 @@ the machine in pairing mode (Machine setup → Pair new device) for a new pairin
   `Pairing failed due to error: 97`.
 - Rejecting the code on the machine shows "pairing failed"; the ESP32
   reports authentication failure reason 102 and BRU ends the link with `0x13`.
-- There is no lockout after a failed pairing: a new pairing succeeded 68 s
-  after a rejected one.
+- After several failed pairings in a row BRU refuses new ones at once, without
+  showing a code: it answers the pairing request with SMP error `0x09`
+  (Repeated Attempts). After about 15 failed requests in 2 minutes it still
+  refused 80 s after the last one, and paired again after 126 s of quiet
+  (27 December 2026). After a single rejected code, a new pairing succeeded
+  68 s later.
 - A bond from Just Works pairing is not kept: resuming it on the next
   connection fails with `LE encryption failed (status 0x13)`, error 97.
 - Removing the bond on the ESP32 (`unpair`) ends the link too, about 0.1 s

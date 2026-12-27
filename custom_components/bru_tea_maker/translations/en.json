@@ -26,7 +26,7 @@
       },
       "several_adapters": {
         "title": "More than one Bluetooth adapter in range",
-        "description": "These Bluetooth adapters and proxies can all reach **{name}**:\n\n{adapters}\n\nThe tea maker keeps its pairing with only one of them, but Home Assistant picks the adapter again for every connection. Through any other one the tea maker cannot be reached, and Home Assistant soon asks you to pair again.\n\nMake sure only one of them can reach the tea maker: disable the others under **Settings → Devices & services → Bluetooth**, or move them out of range. Then press **Submit**."
+        "description": "These Bluetooth adapters and proxies can all reach **{name}**:\n\n{adapters}\n\nSetup pairs the tea maker with only one of them, but Home Assistant picks the adapter again for every connection. Through any other one the tea maker cannot be reached, and Home Assistant soon asks you to pair again.\n\nMake sure only one of them can reach the tea maker: disable the others under **Settings → Devices & services → Bluetooth**, or move them out of range. Then press **Submit**.\n\nIf the tea maker was set up before and worked, close this dialog instead and reload the integration: the old pairing may still work."
       },
       "proxy_info": {
         "title": "Reached through a Bluetooth proxy",
@@ -46,6 +46,7 @@
       "no_connection_slots": "The Bluetooth adapter has no free connections. Disconnect another Bluetooth device and try again.",
       "pair_timeout": "The code was not confirmed in time.",
       "pair_rejected": "The tea maker did not accept the pairing. If you accepted the code on the tea maker, unplug it for 30 seconds and try again.",
+      "pair_refused": "The tea maker refused to pair without showing a code. It does this for up to about 2 minutes after failed attempts. Wait 2 minutes, then try again.",
       "pair_not_kept": "The tea maker did not keep the pairing.",
       "pair_not_kept_several": "The tea maker did not answer through the adapter Home Assistant chose next. More than one adapter or proxy can reach it ({adapters}), and only the one that paired can connect. Leave just one of them in range and try again.",
       "pair_not_kept_proxy": "The tea maker did not keep the pairing. The Bluetooth proxy probably cannot confirm the code. Set it up as described in the README: {docs_url}",

@@ -15,7 +15,6 @@ bond. So a pairing only counts once BRU answers on a new connection.
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
 from typing import Any
 
 from bleak.backends import BleakBackend
@@ -37,9 +36,9 @@ from .protocol import OP_STATUS, build_frame, is_valid_frame
 _AGENT_PATH = "/homeassistant/bru_tea_maker/agent"
 _REJECTED = "org.bluez.Error.Rejected"
 
-# Give up on a pairing after this long. BRU's own window is not known (H13);
-# this is long enough that the user, not this timeout, ends the attempt.
-PAIR_TIMEOUT = 120
+# BRU itself gives up 30 s after the pairing request; this only catches a
+# pairing that ends without an answer.
+_PAIR_TIMEOUT = 45
 # Resuming the bond, subscribing and one status reply. Resuming takes well
 # under a second; a proxy gives up on encryption after 8 s.
 _CHECK_TIMEOUT = 30
@@ -50,7 +49,8 @@ _UNPAIR_TIMEOUT = 10
 _REAPPEAR_TIMEOUT = 15
 _REAPPEAR_DELAY = 1
 
-_pairings: dict[str, BruPairing] = {}
+# One pairing at a time: BlueZ has one default agent.
+_pairing_lock = asyncio.Lock()
 
 
 class BruPairingError(Exception):
@@ -61,7 +61,7 @@ class BruPairingError(Exception):
         self.reason = reason
 
 
-async def _forget_bluez_bonds(address: str) -> bool:
+async def _forget_bluez_bonds(bus: MessageBus, address: str) -> bool:
     """Make every local adapter forget its bond with the tea maker.
 
     Done over D-Bus without connecting: in pairing mode BRU starts pairing
@@ -69,13 +69,9 @@ async def _forget_bluez_bonds(address: str) -> bool:
     connection cancels the pairing and makes BRU show "pairing failed".
     Returns whether a bond was forgotten.
     """
-    if _agent is None:
-        return False
     forgotten = False
     try:
-        manager = await _interface(
-            _agent.bus, "/", "org.freedesktop.DBus.ObjectManager"
-        )
+        manager = await _interface(bus, "/", "org.freedesktop.DBus.ObjectManager")
         objects = await manager.call_get_managed_objects()
         for path, interfaces in objects.items():
             device = interfaces.get("org.bluez.Device1")
@@ -86,7 +82,7 @@ async def _forget_bluez_bonds(address: str) -> bool:
             ):
                 continue
             adapter_path = path.rsplit("/", 1)[0]
-            adapter = await _interface(_agent.bus, adapter_path, "org.bluez.Adapter1")
+            adapter = await _interface(bus, adapter_path, "org.bluez.Adapter1")
             await adapter.call_remove_device(path)
             LOGGER.debug("Forgot the bond on %s", adapter_path)
             forgotten = True
@@ -113,9 +109,7 @@ async def _forget_bond(client: BleakClientWithServiceCache) -> bool:
 
 async def _drop(client: BleakClientWithServiceCache) -> None:
     """Disconnect, ignoring a link that is already gone."""
-    # After unpair() on BlueZ, bleak's disconnect() closes its D-Bus
-    # connection and then fails an assertion about its services.
-    with suppress(BleakError, TimeoutError, AssertionError):
+    with suppress(BleakError, TimeoutError):
         await client.disconnect()
 
 
@@ -131,6 +125,7 @@ class BruPairing:
         ble_device: BLEDevice,
         ble_device_callback: Callable[[], BLEDevice] | None = None,
     ) -> None:
+        self.address = ble_device.address.upper()
         self._ble_device = ble_device
         self._ble_device_callback = ble_device_callback or (lambda: ble_device)
         loop = asyncio.get_running_loop()
@@ -153,16 +148,14 @@ class BruPairing:
 
     async def async_run(self) -> None:
         """Pair, then check the pairing. Raises BruPairingError on failure."""
-        address = self._ble_device.address.upper()
-        _pairings[address] = self
         try:
-            async with async_pairing_agent():
-                await self._pair()
-            # Without the agent, a bond BRU did not keep fails here instead
-            # of asking for a code again.
-            await self._check()
+            async with _pairing_lock:
+                async with _pairing_agent(self) as bus:
+                    await self._pair(bus)
+                # Without the agent, a bond BRU did not keep fails here
+                # instead of asking for a code again.
+                await self._check()
         finally:
-            del _pairings[address]
             self.cancel()
 
     async def _connect(self) -> BleakClientWithServiceCache:
@@ -192,7 +185,7 @@ class BruPairing:
                     raise
             await asyncio.sleep(_REAPPEAR_DELAY)
 
-    async def _pair(self) -> None:
+    async def _pair(self, bus: MessageBus | None) -> None:
         """Pair from scratch, then disconnect without a request.
 
         A request right after a new pairing makes BRU restart and lose the
@@ -200,7 +193,7 @@ class BruPairing:
         """
         # Removing the device makes Home Assistant wait for BRU to be seen
         # again before it can connect.
-        if await _forget_bluez_bonds(self._ble_device.address.upper()):
+        if bus is not None and await _forget_bluez_bonds(bus, self.address):
             client = await self._reconnect()
         else:
             client = await self._connect()
@@ -212,12 +205,20 @@ class BruPairing:
                 # moments later while is_connected still says True.
                 await _drop(client)
                 client = await self._reconnect()
-            async with asyncio.timeout(PAIR_TIMEOUT):
+            async with asyncio.timeout(_PAIR_TIMEOUT):
                 await client.pair()
         except TimeoutError as err:
             raise BruPairingError("pair_timeout") from err
         except BleakError as err:
-            raise BruPairingError("pair_rejected") from err
+            # After failed attempts BRU refuses new ones for a while without
+            # showing a code. A proxy never hands over the code, so there the
+            # two cannot be told apart.
+            refused = (
+                client.backend_id == BleakBackend.BLUEZ_DBUS and not self.passkey.done()
+            )
+            raise BruPairingError(
+                "pair_refused" if refused else "pair_rejected"
+            ) from err
         finally:
             await _drop(client)
 
@@ -248,15 +249,6 @@ class BruPairing:
             await _drop(client)
 
 
-def _pairing_for(device: str) -> BruPairing:
-    """Return the pairing for a BlueZ device path, or reject the request."""
-    # /org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF -> AA:BB:CC:DD:EE:FF
-    address = device.rsplit("/dev_", 1)[-1].replace("_", ":").upper()
-    if (pairing := _pairings.get(address)) is None:
-        raise DBusError(_REJECTED, "Not a tea maker being paired")
-    return pairing
-
-
 class _PairingAgent(ServiceInterface):
     """org.bluez.Agent1 that only answers for the tea maker being paired.
 
@@ -264,57 +256,49 @@ class _PairingAgent(ServiceInterface):
     asked about other devices pairing with the host; those are rejected.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, pairing: BruPairing) -> None:
         super().__init__("org.bluez.Agent1")
+        self._pairing = pairing
+
+    def _check_device(self, device: str) -> None:
+        """Reject a request about any other device."""
+        # /org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF -> AA:BB:CC:DD:EE:FF
+        address = device.rsplit("/dev_", 1)[-1].replace("_", ":").upper()
+        if address != self._pairing.address:
+            raise DBusError(_REJECTED, "Not the tea maker being paired")
 
     @method()
     async def RequestConfirmation(  # noqa: N802
         self, device: DBusObjectPath, passkey: DBusUInt32
     ) -> None:
-        pairing = _pairing_for(device)
-        if pairing.passkey.done():
+        self._check_device(device)
+        if self._pairing.passkey.done():
             raise DBusError(_REJECTED, "Code already handed over")
         LOGGER.debug("BlueZ asks to confirm the code for %s", device)
-        pairing.passkey.set_result(passkey)
-        if not await pairing.async_wait_confirmed():
+        self._pairing.passkey.set_result(passkey)
+        if not await self._pairing.async_wait_confirmed():
             LOGGER.debug("The code for %s was not confirmed", device)
             raise DBusError(_REJECTED, "Code not confirmed")
         LOGGER.debug("The code for %s was confirmed", device)
 
     @method()
     def RequestAuthorization(self, device: DBusObjectPath) -> None:  # noqa: N802
-        _pairing_for(device)
+        self._check_device(device)
 
     @method()
     def AuthorizeService(  # noqa: N802
         self, device: DBusObjectPath, uuid: DBusStr
     ) -> None:
-        _pairing_for(device)
+        self._check_device(device)
 
     @method()
     def Cancel(self) -> None:  # noqa: N802
         LOGGER.debug("BlueZ cancelled the pairing request")
-        # BlueZ does not say which request it cancels; only one code can be
-        # waiting per tea maker, and the flow shows the failure either way.
-        for pairing in _pairings.values():
-            pairing.cancel()
+        self._pairing.cancel()
 
     @method()
     def Release(self) -> None:  # noqa: N802
         pass
-
-
-@dataclass
-class _Agent:
-    """A registered agent, and each adapter's Pairable value from before."""
-
-    bus: MessageBus
-    pairable: dict[str, bool] = field(default_factory=dict)
-
-
-_agent: _Agent | None = None
-_agent_users = 0
-_agent_lock = asyncio.Lock()
 
 
 async def _interface(bus: MessageBus, path: str, name: str) -> Any:
@@ -328,67 +312,60 @@ async def _set_pairable(bus: MessageBus, adapter: str, pairable: bool) -> None:
     LOGGER.debug("Set %s Pairable to %s", adapter, pairable)
 
 
-async def _register_agent() -> _Agent:
+@asynccontextmanager
+async def _pairing_agent(pairing: BruPairing) -> AsyncIterator[MessageBus | None]:
+    """Answer BlueZ's pairing requests for ``pairing`` while it runs.
+
+    Yields the system bus, or None on a host without BlueZ.
+    """
+    # Each adapter that was made pairable, to put back afterwards.
+    changed: list[str] = []
+    bus: MessageBus | None = None
+    try:
+        try:
+            bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            await _register_agent(bus, pairing, changed)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("No BlueZ pairing agent registered: %r", err)
+            if bus is not None:
+                await _unregister_agent(bus, changed)
+                bus = None
+        yield bus
+    finally:
+        if bus is not None:
+            await _unregister_agent(bus, changed)
+
+
+async def _register_agent(
+    bus: MessageBus, pairing: BruPairing, changed: list[str]
+) -> None:
     """Make every local adapter pairable and register the agent.
 
     Home Assistant picks the adapter when it connects, so all of them are
-    prepared.
+    prepared. Adapters that were not pairable are added to ``changed``.
     """
-    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-    agent = _Agent(bus)
+    manager = await _interface(bus, "/", "org.freedesktop.DBus.ObjectManager")
+    objects = await manager.call_get_managed_objects()
+    for path, interfaces in objects.items():
+        adapter = interfaces.get("org.bluez.Adapter1")
+        if adapter is not None and not adapter["Pairable"].value:
+            changed.append(path)
+            await _set_pairable(bus, path, True)
+    bus.export(_AGENT_PATH, _PairingAgent(pairing))
+    agents = await _interface(bus, "/org/bluez", "org.bluez.AgentManager1")
+    await agents.call_register_agent(_AGENT_PATH, "KeyboardDisplay")
+    await agents.call_request_default_agent(_AGENT_PATH)
+
+
+async def _unregister_agent(bus: MessageBus, changed: list[str]) -> None:
+    """Unregister the agent and make the changed adapters unpairable again."""
     try:
-        manager = await _interface(bus, "/", "org.freedesktop.DBus.ObjectManager")
-        objects = await manager.call_get_managed_objects()
-        for path, interfaces in objects.items():
-            if (adapter := interfaces.get("org.bluez.Adapter1")) is None:
-                continue
-            agent.pairable[path] = bool(adapter["Pairable"].value)
-            if not agent.pairable[path]:
-                await _set_pairable(bus, path, True)
-        bus.export(_AGENT_PATH, _PairingAgent())
         agents = await _interface(bus, "/org/bluez", "org.bluez.AgentManager1")
-        await agents.call_register_agent(_AGENT_PATH, "KeyboardDisplay")
-        await agents.call_request_default_agent(_AGENT_PATH)
-    except BaseException:
-        await _unregister_agent(agent)
-        raise
-    return agent
-
-
-async def _unregister_agent(agent: _Agent) -> None:
-    """Unregister the agent and put each adapter's Pairable value back."""
-    try:
-        agents = await _interface(agent.bus, "/org/bluez", "org.bluez.AgentManager1")
         with suppress(DBusError):
             await agents.call_unregister_agent(_AGENT_PATH)
-        for path, pairable in agent.pairable.items():
-            if not pairable:
-                await _set_pairable(agent.bus, path, False)
+        for path in changed:
+            await _set_pairable(bus, path, False)
     except Exception as err:  # noqa: BLE001
         LOGGER.debug("Could not fully unregister the pairing agent: %r", err)
     finally:
-        agent.bus.disconnect()
-
-
-@asynccontextmanager
-async def async_pairing_agent() -> AsyncIterator[None]:
-    """Hold the pairing agent while at least one pairing runs.
-
-    Does nothing on a host without BlueZ.
-    """
-    global _agent, _agent_users  # noqa: PLW0603
-    async with _agent_lock:
-        if _agent_users == 0:
-            try:
-                _agent = await _register_agent()
-            except Exception as err:  # noqa: BLE001
-                LOGGER.debug("No BlueZ pairing agent registered: %r", err)
-        _agent_users += 1
-    try:
-        yield
-    finally:
-        async with _agent_lock:
-            _agent_users -= 1
-            if _agent_users == 0 and _agent is not None:
-                agent, _agent = _agent, None
-                await _unregister_agent(agent)
+        bus.disconnect()

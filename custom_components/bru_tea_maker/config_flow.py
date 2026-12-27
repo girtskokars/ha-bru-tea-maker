@@ -23,11 +23,6 @@ from .pairing import BruPairing, BruPairingError
 ENTRY_TITLE = "BRU Tea Maker"
 _DOCS_URL = "https://github.com/girtskokars/ha-bru-tea-maker#esphome-bluetooth-proxy"
 
-# The check found no bond. With several adapters in range the next connection
-# may have gone through one without it; through a proxy, the proxy may have
-# paired without a code, which BRU drops.
-_NOT_KEPT_REASONS = {"pair_not_kept"}
-
 
 class BruConfigFlow(ConfigFlow, domain=DOMAIN):
     """Find a BRU tea maker and pair with it."""
@@ -131,8 +126,8 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Warn when more than one adapter or proxy can reach the tea maker.
 
-        The bond lives on the adapter that paired, but Home Assistant picks
-        the adapter for every connection, so another one can be chosen later.
+        Each adapter needs its own bond, but Home Assistant picks the adapter
+        for every connection, so one without a bond can be chosen later.
         """
         adapters = [] if self._several_adapters_shown else self._adapter_names()
         if user_input is not None or len(adapters) < 2:
@@ -150,7 +145,9 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Explain the proxy setup when the tea maker is reached through one."""
-        proxies = [] if self._proxy_info_shown else self._proxy_names()
+        proxies = (
+            [] if self._proxy_info_shown else self._adapter_names(proxies_only=True)
+        )
         if user_input is not None or not proxies:
             return await self.async_step_pair()
         self._proxy_info_shown = True
@@ -267,11 +264,14 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
             reason = "pair_timeout"
         self._confirmed_late = False
         placeholders = {"docs_url": _DOCS_URL}
-        if reason in _NOT_KEPT_REASONS:
+        if reason == "pair_not_kept":
+            # The check found no bond. With several adapters in range it may
+            # have gone through one without it; a proxy may have paired
+            # without a code, which BRU drops.
             if len(adapters := self._adapter_names()) > 1:
                 reason = f"{reason}_several"
                 placeholders["adapters"] = ", ".join(adapters)
-            elif self._proxy_names():
+            elif self._adapter_names(proxies_only=True):
                 reason = f"{reason}_proxy"
         self._pairing = self._pair_task = self._code_task = None
         return self.async_show_form(
@@ -300,7 +300,7 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
         waiting: set[asyncio.Future[Any]] = {pair_task, pairing.passkey}
         await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
 
-    def _adapter_names(self) -> list[str]:
+    def _adapter_names(self, *, proxies_only: bool = False) -> list[str]:
         """Return the adapters and proxies that can connect to the tea maker."""
         return sorted(
             {
@@ -308,17 +308,6 @@ class BruConfigFlow(ConfigFlow, domain=DOMAIN):
                 for device in async_scanner_devices_by_address(
                     self.hass, self._address, connectable=True
                 )
-            }
-        )
-
-    def _proxy_names(self) -> list[str]:
-        """Return the names of Bluetooth proxies that can reach the tea maker."""
-        return sorted(
-            {
-                device.scanner.name
-                for device in async_scanner_devices_by_address(
-                    self.hass, self._address, connectable=True
-                )
-                if isinstance(device.scanner, BaseHaRemoteScanner)
+                if not proxies_only or isinstance(device.scanner, BaseHaRemoteScanner)
             }
         )

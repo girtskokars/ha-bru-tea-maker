@@ -11,9 +11,8 @@ account is involved.
 - A Bluetooth adapter on the Home Assistant machine, within range of the tea
   maker, **or** an ESPHome Bluetooth proxy near the tea maker with the extra
   configuration described [below](#esphome-bluetooth-proxy).
-- Only one adapter or proxy within range of the tea maker. It keeps its
-  pairing with the one it paired through, while Home Assistant picks an
-  adapter again for every connection.
+- Only one adapter or proxy within range of the tea maker. Setup pairs with
+  only one, while Home Assistant picks an adapter again for every connection.
 
 ## Supported devices
 
@@ -200,7 +199,8 @@ Assistant.
 - **Pairing failed.** The setup dialog says what went wrong and lets you try
   again. Put the tea maker back in pairing mode first. If it fails even though
   you accepted the code on the tea maker, unplug the tea maker for 30 seconds
-  and try again.
+  and try again. If no code appears on the tea maker, wait 2 minutes before
+  the next attempt: after failed attempts it refuses new ones for a while.
 - **The tea maker is not found.** Setup lists what to check and searches
   again when you press **Submit**. Move the tea maker within Bluetooth range
   of Home Assistant or of a Bluetooth proxy.
@@ -224,9 +224,11 @@ Assistant.
   the one it paired with, it cannot be reached, so connections fail at random
   and Home Assistant soon asks you to pair again. Disable the others under
   **Settings → Devices & services → Bluetooth**, or move them out of range.
-- **Home Assistant asks you to pair again.** The pairing was lost. Follow the
-  prompt and pair as you did during setup. Home Assistant asks only after
-  three failed pairing attempts in a row.
+- **Home Assistant asks you to pair again.** Three attempts in a row to
+  resume the pairing failed. If another Bluetooth adapter or proxy can reach
+  the tea maker, disable it and reload the integration first: the old pairing
+  may still work. Otherwise follow the prompt and pair as you did during
+  setup.
 - **Pairing from scratch.** Remove the integration entry and set it up again.
   Setup first clears the old pairing from the Bluetooth adapter or proxy.
 - **Reporting a problem.** On the device page, choose **Download

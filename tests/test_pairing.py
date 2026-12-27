@@ -29,10 +29,9 @@ STATUS_REPLY = bytearray.fromhex("ff0a45010212345678a1")
 
 @pytest.fixture(autouse=True)
 def reset_pairing_state() -> Generator[None]:
-    """Check that every test leaves no agent or pairing behind."""
+    """Check that no test leaves a pairing running."""
     yield
-    assert pairing._agent_users == 0
-    assert not pairing._pairings
+    assert not pairing._pairing_lock.locked()
 
 
 class FakeBus:
@@ -203,8 +202,8 @@ async def test_agent_removed_after_cancel(bus: FakeBus) -> None:
     assert bus.unregistered == [pairing._AGENT_PATH]
 
 
-async def test_agent_shared_by_two_pairings(bus: FakeBus) -> None:
-    """Two pairings at once register the agent once."""
+async def test_one_pairing_at_a_time(bus: FakeBus) -> None:
+    """A second pairing waits until the first has ended."""
     release = asyncio.Event()
 
     async def pair() -> None:
@@ -214,12 +213,13 @@ async def test_agent_shared_by_two_pairings(bus: FakeBus) -> None:
     second = BruPairing(BLEDevice("11:22:33:44:55:66", "BRU.M2-44556666", {}))
     with _connect(FakeClient(pair=pair)):
         tasks = [asyncio.create_task(p.async_run()) for p in (first, second)]
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert len(bus.registered) == 1
         release.set()
         await asyncio.gather(*tasks)
-    assert bus.registered == [pairing._AGENT_PATH]
-    assert bus.unregistered == [pairing._AGENT_PATH]
+    assert bus.registered == [pairing._AGENT_PATH] * 2
+    assert bus.unregistered == [pairing._AGENT_PATH] * 2
 
 
 async def test_no_bluez(caplog: pytest.LogCaptureFixture) -> None:
@@ -228,7 +228,7 @@ async def test_no_bluez(caplog: pytest.LogCaptureFixture) -> None:
     message_bus.return_value.connect = AsyncMock(side_effect=OSError("no bus"))
     with patch.object(pairing, "MessageBus", message_bus), _connect(FakeClient()):
         await BruPairing(ble_device()).async_run()
-    assert pairing._agent is None
+    assert "No BlueZ pairing agent registered" in caplog.text
 
 
 async def test_agent_confirms_only_the_tea_maker(bus: FakeBus) -> None:
@@ -339,15 +339,6 @@ async def test_old_bond_forgotten_before_pairing() -> None:
     assert connect.await_count == 3
 
 
-async def test_bluez_assertion_after_forgetting() -> None:
-    """bleak's disconnect fails an assertion after unpair on BlueZ."""
-    client = FakeClient()
-    client.disconnect = AsyncMock(side_effect=AssertionError)
-    with _no_bluez(), _connect(client):
-        await BruPairing(ble_device()).async_run()
-    assert client.pair.await_count == 2
-
-
 async def test_reconnect_waits_for_the_tea_maker() -> None:
     """Until BRU advertises again after BlueZ forgot it, connecting fails."""
     client = FakeClient()
@@ -456,3 +447,21 @@ async def test_bluez_bond_forgotten_without_connecting(paired: bool) -> None:
     client.unpair.assert_not_awaited()
     # One connection to pair, one for the check.
     assert connect.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("code_shown", "reason"), [(False, "pair_refused"), (True, "pair_rejected")]
+)
+async def test_refused_without_a_code(code_shown: bool, reason: str) -> None:
+    """On BlueZ a refusal before any code is told apart from a rejected one."""
+    attempt = BruPairing(ble_device())
+
+    async def pair() -> None:
+        if code_shown:
+            attempt.passkey.set_result(123456)
+        raise BleakError("Authentication Failed")
+
+    client = FakeClient(pair=pair, backend_id=BleakBackend.BLUEZ_DBUS)
+    with _no_bluez(), _connect(client), pytest.raises(BruPairingError) as err:
+        await attempt.async_run()
+    assert err.value.reason == reason
